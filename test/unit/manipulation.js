@@ -2481,3 +2481,127 @@ test( "Self-closing tags in sanitized HTML are not expanded (CVE-2020-11022)", f
 	equal( nodes.length, 1, "jQuery.parseHTML: only the style is created" );
 	equal( nodes[ 0 ].nodeName.toLowerCase(), "style", "jQuery.parseHTML: the style is preserved" );
 });
+
+// Support: IE<=9
+// Only browsers that keep <option> outside of a <select> skip the wrapper.
+// Detect it natively so these tests keep running if the wrapper comes back.
+if ( (function() {
+	var div = document.createElement("div");
+	div.innerHTML = "<option></option>";
+	return !!div.lastChild;
+})() ) {
+	test( "<option> and <optgroup> markup is not parsed inside a <select> wrapper (CVE-2020-11023)", function() {
+
+		expect( 16 );
+
+		var $elem, nodes,
+			html = "<option>a</option><select><option>b</option></select>",
+			groupHtml = "<optgroup label='a'></optgroup><select><option>b</option></select>";
+
+		// .html()
+		$elem = jQuery("<div></div>").html( html );
+		equal( $elem.children().length, 2, "html(): both top-level elements are kept" );
+		equal( $elem.children("option").length, 1, "html(): the option is a direct child" );
+		equal( $elem.children("select").length, 1, "html(): the sibling select is not swallowed" );
+
+		// .append() and other domManip methods
+		$elem = jQuery("<div></div>").append( html );
+		equal( $elem.children().length, 2, "append(): both top-level elements are kept" );
+		equal( $elem.children("option").length, 1, "append(): the option is a direct child" );
+		equal( $elem.children("select").length, 1, "append(): the sibling select is not swallowed" );
+
+		$elem = jQuery("<div></div>").append( groupHtml );
+		equal( $elem.children().length, 2, "append(): both top-level elements are kept (optgroup)" );
+		equal( $elem.children("optgroup").length, 1, "append(): the optgroup is a direct child" );
+
+		// jQuery( html )
+		$elem = jQuery( html );
+		equal( $elem.length, 2, "jQuery( html ): both top-level elements are created" );
+		equal( $elem[ 0 ].nodeName.toLowerCase(), "option", "jQuery( html ): the option is first" );
+		equal( $elem[ 1 ].nodeName.toLowerCase(), "select", "jQuery( html ): the select is second" );
+		equal( $elem.eq( 1 ).find("option").length, 1, "jQuery( html ): the select keeps its option" );
+
+		// jQuery.parseHTML
+		nodes = jQuery.parseHTML( html );
+		equal( nodes.length, 2, "jQuery.parseHTML: both top-level elements are created" );
+		equal( nodes[ 0 ].nodeName.toLowerCase(), "option", "jQuery.parseHTML: the option is first" );
+		equal( nodes[ 1 ].nodeName.toLowerCase(), "select", "jQuery.parseHTML: the select is second" );
+
+		nodes = jQuery.parseHTML( groupHtml );
+		equal( nodes.length, 2, "jQuery.parseHTML: both top-level elements are created (optgroup)" );
+	});
+
+	asyncTest( "Sanitized HTML with <option> or <optgroup> doesn't get unsanitized (CVE-2020-11023)", function() {
+
+		expect( 14 );
+
+		var wrapped = [],
+			container = jQuery("<div></div>").appendTo("#qunit-fixture"),
+
+			// Record markup handed to the parser inside a <select> wrapper; browsers
+			// with a relaxed <select> parser would otherwise hide the escape
+			descriptor = Object.getOwnPropertyDescriptor && window.Element &&
+				Object.getOwnPropertyDescriptor( window.Element.prototype, "innerHTML" ),
+			spy = !!( descriptor && descriptor.set && descriptor.configurable );
+
+		Globals.register("xss11023");
+		window.xss11023 = false;
+
+		if ( spy ) {
+			Object.defineProperty( window.Element.prototype, "innerHTML", {
+				configurable: true,
+				enumerable: descriptor.enumerable,
+				get: descriptor.get,
+				set: function( value ) {
+					if ( /^\s*<select/i.test( value ) ) {
+						wrapped.push( value );
+					}
+					descriptor.set.call( this, value );
+				}
+			});
+		}
+
+		try {
+			jQuery.each( [ "option", "optgroup" ], function( i, tag ) {
+				var $elem,
+					payload = "<" + tag + "><style></" + tag + "></select>" +
+						"<img src='x' onerror='window.xss11023 = true'></style>",
+					label = tag + " payload, ";
+
+				// .html()
+				$elem = jQuery("<div></div>").appendTo( container ).html( payload );
+				equal( $elem.find("img").length, 0, label + "html(): no img injected out of the style" );
+				equal( $elem.children( tag ).children("style").length, 1,
+					label + "html(): the style stays inside the " + tag );
+
+				// .append() and other domManip methods
+				$elem = jQuery("<div></div>").appendTo( container ).append( payload );
+				equal( $elem.find("img").length, 0, label + "append(): no img injected out of the style" );
+				equal( $elem.children( tag ).children("style").length, 1,
+					label + "append(): the style stays inside the " + tag );
+
+				// jQuery( html )
+				$elem = jQuery( payload );
+				equal( $elem.filter("img").length + $elem.find("img").length, 0,
+					label + "jQuery( html ): no img injected out of the style" );
+				equal( $elem.filter( tag ).children("style").length, 1,
+					label + "jQuery( html ): the style stays inside the " + tag );
+			});
+		} finally {
+			if ( spy ) {
+				Object.defineProperty( window.Element.prototype, "innerHTML", descriptor );
+			}
+		}
+
+		if ( spy ) {
+			deepEqual( wrapped, [], "The payload is never parsed inside a <select> wrapper" );
+		} else {
+			ok( true, "innerHTML assignments can't be observed in this browser" );
+		}
+
+		setTimeout(function() {
+			strictEqual( window.xss11023, false, "Insecure onerror handler was not executed" );
+			start();
+		}, 1000 );
+	});
+}
